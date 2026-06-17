@@ -1,34 +1,95 @@
-const teachableMachineLink = "https://teachablemachine.withgoogle.com/models/44Sa4RVGAC/"; 
+// --- CONFIGURATION RE-ACTIVATED ---
+const useCamera = true; 
+// ----------------------------------
+
+const teachableMachineLink = "https://teachablemachine.withgoogle.com/models/NuTfF6vOt/"; 
 
 let model, webcam, maxPredictions;
 let port;
 let connectButton;
 let currentClassification = "Waking up AI Brain...";
 let lastSentTime = 0; 
-const delayBetweenSorts = 3000; // 3 seconds lock out so it doesn't spam commands
+const delayBetweenSorts = 10000; 
+
+// Slider elements for digital lens alignment
+let xSlider, ySlider;
+let cropW = 91; 
+let cropH = 110;
 
 function setup() {
-  // We keep the p5 canvas small just for our text and buttons
-  createCanvas(400, 180); 
+  // Height expanded to 460 to make room for calibration dashboard
+  createCanvas(450, 460); 
   
   connectButton = createButton('Connect to Arduino via USB');
   connectButton.position(10, 10);
   connectButton.mousePressed(connectSerial);
   
-  initTeachableMachine();
+  // Create calibration sliders (Min, Max, Default Value)
+  // Webcam is 220px wide/tall, so we limit sliders to that boundary
+  xSlider = createSlider(0, 220 - cropW, (220 - cropW) / 2);
+  xSlider.position(140, 385);
+  
+  ySlider = createSlider(0, 220 - cropH, (220 - cropH) / 2);
+  ySlider.position(140, 415);
+  
+  if (useCamera) {
+    initTeachableMachine();
+  }
 }
 
 function draw() {
   background(240);
   fill(0);
+  noStroke();
   
-  // Status layout texts
-  textSize(16);
-  text("AI Sorting Interface Status: Active", 20, 60);
+  // Clean Control Interface Typography
+  textSize(15);
+  text("AI Sorting Interface Status: Active", 20, 55);
   
-  textSize(22);
-  fill(0, 102, 153); // Deep blue for clear visibility
-  text("Detected Target: " + currentClassification, 20, 120);
+  textSize(20);
+  fill(0, 102, 153); 
+  text("Detected Target: " + currentClassification, 20, 90);
+  
+  let videoX = (width - 220) / 2;
+  let videoY = 120;
+  
+  // Draw the live webcam frame inside our p5 canvas dynamically if active
+  if (webcam && webcam.canvas) {
+    drawingContext.drawImage(webcam.canvas, videoX, videoY, 220, 220);
+    
+    // --- SLIDER INTERACTION MATH ---
+    // Read directly from sliders instead of forcing an absolute center crop
+    let offsetX = xSlider.value();
+    let offsetY = ySlider.value();
+    
+    let boxX = videoX + offsetX;
+    let boxY = videoY + offsetY;
+    
+    // Draw High-visibility bright red target box
+    noFill();
+    stroke(255, 0, 0); 
+    strokeWeight(3);
+    rect(boxX, boxY, cropW, cropH);
+    
+    // Clean target label
+    noStroke();
+    fill(255, 0, 0);
+    textSize(11);
+    textAlign(CENTER);
+    text("AI ACTIVE EDGE TARGET AREA", width / 2, boxY - 6);
+    textAlign(LEFT); 
+  }
+  
+  // --- DRAW CALIBRATION UI CONTROL PANEL ---
+  fill(40);
+  noStroke();
+  rect(10, 360, width - 20, 90, 5);
+  
+  fill(255);
+  textSize(12);
+  text("LENS ALIGNMENT DASHBOARD", 20, 375);
+  text("Horizontal Focus (X):", 20, 400);
+  text("Vertical Focus (Y):", 20, 430);
 }
 
 async function initTeachableMachine() {
@@ -36,18 +97,16 @@ async function initTeachableMachine() {
   const metadataURL = teachableMachineLink + "metadata.json";
   model = await tmImage.load(modelURL, metadataURL);
   
-  // Create the webcam stream wrapper
   webcam = new tmImage.Webcam(220, 220, true); 
   await webcam.setup(); 
   await webcam.play();
   
-  // NEW: This injects the webcam directly into the webpage safely outside p5!
-  document.body.appendChild(webcam.canvas);
-  
+  webcam.canvas.style.display = "none"; 
   window.requestAnimationFrame(loopTM);
 }
 
 async function loopTM() {
+  if (!useCamera) return;
   webcam.update(); 
   await predict();
   window.requestAnimationFrame(loopTM);
@@ -56,7 +115,22 @@ async function loopTM() {
 async function predict() {
   if (!webcam || !webcam.canvas) return;
   
-  const prediction = await model.predict(webcam.canvas);
+  let cropCanvas = document.createElement('canvas');
+  cropCanvas.width = cropW;
+  cropCanvas.height = cropH;
+  let ctx = cropCanvas.getContext('2d');
+  
+  // Pushes the exact slider calibration values directly to the background AI processing framework
+  let sourceX = xSlider.value();
+  let sourceY = ySlider.value();
+  
+  ctx.drawImage(
+    webcam.canvas, 
+    sourceX, sourceY, cropW, cropH,  
+    0, 0, cropW, cropH               
+  );
+  
+  const prediction = await model.predict(cropCanvas);
   
   let highestScore = 0;
   let highestClass = "none";
@@ -68,31 +142,24 @@ async function predict() {
     }
   }
   
-  // Trigger if the AI is confident
   if (highestScore > 0.65) {
     currentClassification = highestClass;
     
     let currentTime = millis();
     if (currentTime - lastSentTime > delayBetweenSorts) {
-      
-      // NOW MATCHING YOUR LOWERCASE MODEL EXACTLY:
       if (currentClassification === "gears")      { sendToArduino('1'); lastSentTime = currentTime; }
       if (currentClassification === "beams")      { sendToArduino('2'); lastSentTime = currentTime; }
       if (currentClassification === "connectors") { sendToArduino('3'); lastSentTime = currentTime; }
       if (currentClassification === "pins")       { sendToArduino('4'); lastSentTime = currentTime; }
-      
       if (currentClassification === "blank")      { sendToArduino('0'); } 
     }
   }
 }
 
 async function connectSerial() {
-  // If a port object doesn't exist yet, ask the user to pick one
   if (!port) {
     port = await navigator.serial.requestPort();
   }
-  
-  // Only attempt to open the port if the browser marks its state as closed
   if (port && !port.readable) {
     await port.open({ baudRate: 9600 });
     connectButton.html('Connected Successfully!');
@@ -108,4 +175,12 @@ async function sendToArduino(charToSend) {
     await writer.write(data);
     writer.releaseLock();
   }
+}
+
+function keyPressed() {
+  if (key === '1') { console.log("Manual Override: '1' (gears)"); sendToArduino('1'); }
+  if (key === '2') { console.log("Manual Override: '2' (beams)"); sendToArduino('2'); }
+  if (key === '3') { console.log("Manual Override: '3' (connectors)"); sendToArduino('3'); }
+  if (key === '4') { console.log("Manual Override: '4' (pins)"); sendToArduino('4'); }
+  if (key === '0') { console.log("Manual Override: '0' (blank)"); sendToArduino('0'); }
 }
